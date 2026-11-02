@@ -70,7 +70,7 @@ all end-to-end headers (including signing headers such as
   tolerate duplicates; providers' own retries are the only recovery.
 - Only the connection that owns an attempt can complete it; late or
   stale-connection acknowledgements are discarded.
-- Disconnects fail every pending attempt of that agent immediately.
+- Disconnects fail every pending attempt of that agent immediately. When the agent cannot reach the destination at all it reports an explicit delivery-failure frame (no fabricated HTTP status travels the wire); the receiver answers the provider `504`.
 
 ## No persistence
 

@@ -8,6 +8,14 @@ module Grapevine
   # no redirects followed, responses returned verbatim (minus hop-by-hop
   # framing, which the agent's own HTTP stack re-derives).
   class Forwarder
+    # Transport-level failures only; everything here means "the
+    # destination was not reached or did not answer in time" and is
+    # reported as a delivery failure — never a fabricated success.
+    DELIVERY_ERRORS = [
+      OpenSSL::SSL::SSLError, SocketError, IO::TimeoutError,
+      Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH,
+      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, SystemCallError
+    ].freeze
     Result = Struct.new(:ok, :status, :headers, :body)
 
     def initialize(destination_url, timeout:)
@@ -33,9 +41,7 @@ module Grapevine
       headers = response.each_header.to_h
       body = response.body.to_s.force_encoding(Encoding::BINARY)
       Result.new(ok: true, status: response.code.to_i, headers: headers, body: body)
-    rescue OpenSSL::SSL::SSLError, SocketError, Errno::ECONNREFUSED,
-      Errno::ECONNRESET, Errno::EHOSTUNREACH, IO::TimeoutError,
-      Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, SystemCallError
+    rescue *DELIVERY_ERRORS
       Result.new(ok: false, status: nil, headers: nil, body: nil)
     end
 

@@ -19,7 +19,7 @@ module Grapevine
       assert_equal "a=1&b=2", json["path"].split("?", 2)[1]
       parsed_body = Protocol.decode_bytes(json["body_b64"])
       assert_equal BINARY, parsed_body
-      assert_equal BINARY.b, parsed_body.b
+      assert_equal Encoding::BINARY, parsed_body.encoding
       assert_equal "sha256=deadbeef", json["headers"]["X-Hub-Signature-256"]
     end
 
@@ -86,7 +86,10 @@ module Grapevine
 
     test "RawBodyBuffer captures bytes into memory before middleware can consume them" do
       captured = nil
-      app = ->(env) { captured = env["grapevine.raw_body"]; [200, {}, ["ok"]] }
+      app = ->(env) {
+        captured = env["grapevine.raw_body"]
+        [200, {}, ["ok"]]
+      }
       middleware = Grapevine::RawBodyBuffer.new(app)
       input = StringIO.new("\x00\x01raw".b)
       status, = middleware.call("REQUEST_METHOD" => "POST", "rack.input" => input)
@@ -98,7 +101,10 @@ module Grapevine
 
     test "RawBodyBuffer passes GET/HEAD through untouched" do
       called = false
-      app = ->(env) { called = true; [200, {}, []] }
+      app = ->(env) {
+        called = true
+        [200, {}, []]
+      }
       middleware = Grapevine::RawBodyBuffer.new(app)
       middleware.call("REQUEST_METHOD" => "GET", "rack.input" => StringIO.new("x"))
       assert called

@@ -94,19 +94,24 @@ module Grapevine
     def handle_request(ws, envelope)
       Thread.new do
         result = @forwarder.deliver(envelope)
-        response = if result.ok
-          Protocol.build_response(id: envelope["id"], status: result.status,
-            headers: result.headers, body: result.body)
-        else
-          # No fabricated success: the receiver treats this as failure.
-          Protocol.build_response(id: envelope["id"], status: 502,
-            headers: {"Content-Type" => "text/plain"}, body: "grapevine agent: destination unreachable")
-        end
         @logger.debug "ack >> id=#{envelope["id"]} ok=#{result.ok}"
-        ws.send({
-          command: "message", identifier: @identifier,
-          data: {action: "response", envelope: response}.to_json
-        }.to_json)
+        if result.ok
+          response = Protocol.build_response(
+            id: envelope["id"], status: result.status,
+            headers: result.headers, body: result.body
+          )
+          ws.send({
+            command: "message", identifier: @identifier,
+            data: {action: "response", envelope: response}.to_json
+          }.to_json)
+        else
+          # Never fabricate an HTTP status: an unreachable destination is
+          # reported as delivery failure; the receiver answers the provider 504.
+          ws.send({
+            command: "message", identifier: @identifier,
+            data: {action: "delivery_failed", id: envelope["id"]}.to_json
+          }.to_json)
+        end
       rescue Protocol::InvalidEnvelope => e
         @logger.warn "grapevine agent: bad envelope #{e.message}"
       rescue => e

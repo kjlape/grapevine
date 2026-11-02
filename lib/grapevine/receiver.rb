@@ -98,6 +98,17 @@ module Grapevine
         :completed
       end
 
+      # Mark an attempt as failed when the agent could not deliver at all.
+      # Only the owning connection may fail its own attempt.
+      def fail_attempt(id, connection:)
+        attempt = state.synchronize { state.attempts[id] }
+        return :unknown_attempt unless attempt
+        return :stale_connection unless attempt.connection == connection
+
+        attempt.complete(status: :failed, response: nil)
+        :failed
+      end
+
       def inflight_count
         state.synchronize { state.attempts.size }
       end

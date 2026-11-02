@@ -86,9 +86,12 @@ module Grapevine
       # content-type lives outside HTTP_* in Rack.
       env_headers["content-type"] = env["CONTENT_TYPE"] if env["CONTENT_TYPE"]
 
+      query = env["QUERY_STRING"].to_s
+      full_path = query.empty? ? env["PATH_INFO"].to_s : "#{env["PATH_INFO"]}?#{query}"
+
       build_request(
         id: id, hook: hook, method: env["REQUEST_METHOD"],
-        full_path: env["FULLPATH_NAME"] || env["PATH_INFO"].then { |p| env["QUERY_STRING"].to_s.empty? ? p : "#{p}?#{env["QUERY_STRING"]}" },
+        full_path: full_path,
         headers: env_headers, body: body, max_body_bytes: max_body_bytes
       )
     end

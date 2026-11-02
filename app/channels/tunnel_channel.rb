@@ -26,4 +26,11 @@ class TunnelChannel < ActionCable::Channel::Base
     id = (payload[:id] || payload["id"]).to_s
     Grapevine::Receiver.complete(id, payload, connection: @link)
   end
+
+  # The agent could not reach the destination at all; no fabricated HTTP
+  # status travels the wire. The receiver answers the provider 504.
+  def delivery_failed(data)
+    id = (data[:id] || data["id"]).to_s
+    Grapevine::Receiver.fail_attempt(id, connection: @link)
+  end
 end
