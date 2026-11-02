@@ -153,11 +153,16 @@ module Grapevine
     def start(options)
       agent = build_agent(options)
       @stopping = false
+      # Trap handlers must not lock Mutexes (ThreadError in trap context)
+      # or touch sockets: they only set a flag. The agent's run loop
+      # observes it and performs the entire graceful shutdown — socket
+      # close, lifecycle stop and status-server teardown — in normal run
+      # context, so TERM exits 0. A second signal exits hard.
       %w[TERM INT].each do |sig|
         Signal.trap(sig) do
           exit!(130) if @stopping
           @stopping = true
-          agent.request_stop
+          agent.signal_stop
         end
       end
       @config.hook_names.each do |hook|

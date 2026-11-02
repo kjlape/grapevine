@@ -61,9 +61,10 @@ last event:  +2m 41s after agent start delivered from hooks/gh-ci (8f3a…)
 
 ## Safe shutdown and lifecycle
 
-- `TERM`/`INT` request an **ordered stop**: the run loop closes the
-  tunnel, releases the status socket (the file is unlinked) and exits. A
-  second signal exits immediately.
+- `TERM`/`INT` request an **ordered stop**: the signal handler only sets
+  a stop flag (Ruby forbids mutex/socket work in trap context); the run
+  loop then closes the tunnel, releases the status socket (the file is
+  unlinked) and exits 0. A second signal exits immediately.
 - Counters are in-memory only; stopping the agent discards them. That is
   by design — status is disposable runtime state, not an event store.
 - Stale socket recovery: if a previous agent died without cleanup, a new
@@ -71,6 +72,12 @@ last event:  +2m 41s after agent start delivered from hooks/gh-ci (8f3a…)
   exact verified path and binds. It never removes a socket another live
   agent is serving (`status unavailable` is logged instead) and never
   touches anything by pattern.
+- Path safety: the status socket path is never cleared of regular files
+  or symlinks — if one exists there, startup refuses to bind (and logs
+  it) instead of destroying operator data. The socket is bound with
+  owner-only permissions from creation (umask 077, then 0600) and a
+  lost bind race with another agent is reported as "already served",
+  never a crash. Shutdown unlinks only the socket this process created.
 - Rollback: stop the agent, restore the previous binaries/config, remove
   only the verified stale owner-owned socket. Do not replay requests;
   providers received errors during the downtime.

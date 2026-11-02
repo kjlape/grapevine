@@ -52,14 +52,26 @@ module Grapevine
       end
       true
     ensure
+      # Normal (non-trap) context: the only place mutex and socket
+      # teardown may run after a signal.
       @lifecycle.stop!
       stop_status_server
     end
 
-    # Ordered shutdown from a signal context: sets a flag only; the run
-    # loop owns all socket work. A second signal exits hard.
-    def request_stop
+    # Trap-context safe: an ivar write only. Ruby forbids locking a Mutex
+    # inside a signal handler (ThreadError: can't be called from trap
+    # context), so signal handlers must never call request_stop, which
+    # touches the lifecycle mutex. The run loop polls this flag in normal
+    # context and performs all mutex and socket work itself.
+    def signal_stop
       @stop_requested = true
+    end
+
+    # Programmatic (non-trap) ordered shutdown: sets the stop flag and
+    # marks the lifecycle stopped. The run loop's ensure block still owns
+    # socket and status-server cleanup.
+    def request_stop
+      signal_stop
       @lifecycle.stop!
     end
 
@@ -127,11 +139,18 @@ module Grapevine
       # handshake lands, so late registration loses the race. The gem
       # instance_exec's handlers against the CLIENT object, so everything
       # here goes through the captured `agent` reference.
-      @ws = WebSocket::Client::Simple.connect(ws_url, headers: {"Origin" => origin}) do |client|
-        client.on(:open) { flags_lock.synchronize { flags[:open] = true } }
-        client.on(:error) { |error| agent.note_error(error, flags, flags_lock) }
-        client.on(:close) { flags_lock.synchronize { flags[:dead] = true } }
-        client.on(:message) { |event| agent.handle_frame(client, event, flags, confirmed, flags_lock) }
+      begin
+        @ws = WebSocket::Client::Simple.connect(ws_url, headers: {"Origin" => origin}) do |client|
+          client.on(:open) { flags_lock.synchronize { flags[:open] = true } }
+          client.on(:error) { |error| agent.note_error(error, flags, flags_lock) }
+          client.on(:close) { flags_lock.synchronize { flags[:dead] = true } }
+          client.on(:message) { |event| agent.handle_frame(client, event, flags, confirmed, flags_lock) }
+        end
+      rescue StandardError => e
+        # A refused/reset dial (e.g. receiver down at startup) is a
+        # disconnect, not a crash: it must enter the bounded-redial
+        # path like any other connection loss.
+        raise ConnectionFailed.new("#{e.class}: #{e.message}")
       end
 
       wait_until = lambda do |condition, seconds, what|
@@ -145,7 +164,6 @@ module Grapevine
 
       begin
         raise ConnectionFailed.new(@last_error) unless wait_until.call(-> { flags[:open] }, 10, "receiver connection")
-
         @hooks.each_key do |name|
           @logger.debug "tunnel open; subscribing #{name}"
           @ws.send({command: "subscribe", identifier: @identifiers[name]}.to_json)

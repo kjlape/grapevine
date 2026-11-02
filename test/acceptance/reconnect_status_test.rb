@@ -216,6 +216,12 @@ class ReconnectStatusTest < ActiveSupport::TestCase
 
     def shutdown
       @shutdown_done = true
+      # Full-suite runs may invoke after_run in a process where this
+      # fixture never started (its state lives in the fork that ran the
+      # tests): treat empty state as nothing to tear down, never crash.
+      @shutdown_errors ||= []
+      @owned_pids ||= []
+      @owned_groups ||= []
       kill_group(-@receiver_pid) if @receiver_pid
       kill_group(-@agent_pid) if @agent_pid
       @owned_groups.each { |pgid| kill_group(pgid) }
@@ -245,8 +251,8 @@ class ReconnectStatusTest < ActiveSupport::TestCase
 
     Minitest.after_run do
       ReconnectStatusTest.shutdown unless ReconnectStatusTest.instance_variable_get(:@shutdown_done)
-      raise("shutdown errors: #{ReconnectStatusTest.shutdown_errors.join(';')}") if ReconnectStatusTest.shutdown_errors.any?
-      survivors = ReconnectStatusTest.owned_groups.reject do |pgid|
+      raise("shutdown errors: #{ReconnectStatusTest.shutdown_errors.to_a.join(';')}") if ReconnectStatusTest.shutdown_errors.to_a.any?
+      survivors = (ReconnectStatusTest.owned_groups || []).reject do |pgid|
         begin
           Process.kill(0, pgid)
           false

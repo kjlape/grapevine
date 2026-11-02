@@ -20,6 +20,10 @@ module Grapevine
 
     class InUseError < StandardError; end
 
+    # Raised when the configured socket path holds a regular file or a
+    # symlink: that path is never removed — binding fails instead.
+    class UnsafePathError < StandardError; end
+
     # Serves snapshots from a Lifecycle. One client at a time; a hung or
     # dead client never blocks the agent (accept loop is isolated).
     class Server
@@ -34,43 +38,86 @@ module Grapevine
       attr_reader :path
 
       # Bind, restrict and serve. Raises InUseError when another LIVE agent
-      # already owns the socket path. A stale socket (no one answering) is
-      # unlinked — only ever this exact, verified path, never a pattern.
+      # already owns the socket path — including a live agent that binds
+      # between our probe and ours (the bind itself fails with
+      # EADDRINUSE, which is reported as InUseError rather than crashing
+      # the tunnel). Raises UnsafePathError when the path holds a regular
+      # file or symlink, which is never removed. A stale socket (no one
+      # answering, verified by an actual connect) is unlinked — only ever
+      # this exact, verified, socket-typed path, never a pattern.
       def start
-        prepare_path!
-        @server = UNIXServer.new(@path)
-        File.chmod(0o600, @path)
+        prepare_dir!
+        prepare_socket_path!
+        begin
+          # Owner-only from creation: the umask guarantees the freshly
+          # bound socket is born 0600 — there is no window where it is
+          # world-readable/writable before the chmod below.
+          previous_umask = File.umask(0o077)
+          begin
+            @server = UNIXServer.new(@path)
+          ensure
+            File.umask(previous_umask)
+          end
+        rescue Errno::EADDRINUSE, Errno::EACCES
+          raise InUseError, "status socket #{@path} is already served by a running agent"
+        end
+        @owns_socket = true
+        begin
+          File.chmod(0o600, @path)
+        rescue StandardError
+          nil
+        end
         @thread = Thread.new { accept_loop }
         self
       end
 
+      # Unlinks only the socket THIS server created, and only if the path
+      # is still that socket: a path that was replaced by another process
+      # (or was never bound here) is left alone.
       def stop
         @thread&.kill
         @thread&.join(1)
         @server&.close rescue nil
-        File.delete(@path) if File.socket?(@path)
+        return unless @owns_socket
+        st = File.lstat(@path) rescue nil
+        File.unlink(@path) if st&.socket?
       rescue StandardError
         nil
       end
 
       private
 
-      def prepare_path!
+      def prepare_dir!
         dir = File.dirname(@path)
-        begin
-          FileUtils.mkdir_p(dir)
-          File.chmod(0o700, dir) if dir == File.dirname(DEFAULT_SOCKET) && File.stat(dir).mode & 0o077 != 0
+        return if File.directory?(dir)
+        FileUtils.mkdir_p(dir)
+        # Only a directory created for this socket is restricted; shared
+        # directories (e.g. Dir.tmpdir) are never re-chmod'd.
+        File.chmod(0o700, dir)
+      rescue StandardError
+        nil
+      end
+
+      def prepare_socket_path!
+        st = begin
+          File.lstat(@path)
         rescue StandardError
           nil
         end
-        return unless File.exist?(@path) || File.socket?(@path)
+        return unless st
 
-        if live_socket?
-          raise InUseError, "status socket #{@path} is already served by a running agent"
-        end
+        # Never unlink anything that is not a socket: a regular file or
+        # symlink placed at the configured path must fail the bind, never
+        # be destroyed. (lstat: symlinks are never followed here.)
+        raise UnsafePathError,
+              "refusing to bind status socket #{@path}: path holds a #{st.ftype}" unless st.socket?
+
+        # Live: another agent is answering — never remove its socket.
+        raise InUseError, "status socket #{@path} is already served by a running agent" if live_socket?
+
         # Stale: previous agent died without cleanup. Verified dead above;
         # remove exactly this path.
-        File.delete(@path)
+        File.unlink(@path)
       end
 
       def live_socket?
@@ -106,9 +153,18 @@ module Grapevine
     # from "agent reports a disconnected tunnel".
     def self.query(path = Status.socket_path)
       raw = nil
-      UNIXSocket.open(path) { |sock| raw = sock.read }
+      UNIXSocket.open(path) do |sock|
+        # Bounded read: a hung or malicious listener that never answers
+        # must not block the caller (e.g. a starting agent's stale-socket
+        # probe) — treat silence as "no live agent".
+        unless IO.select([sock], nil, nil, 5)
+          raise Errno::ETIMEDOUT
+        end
+        raw = sock.read
+      end
       JSON.parse(raw)
-    rescue Errno::ENOENT, Errno::ECONNREFUSED, Errno::ECONNRESET, IOError
+    rescue Errno::ENOENT, Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ENOTSOCK,
+           Errno::ETIMEDOUT, IOError
       nil
     end
 
