@@ -2,12 +2,13 @@
 # frozen_string_literal: true
 
 # Grapevine agent CLI. See `grapevine --help`.
-# The agent dials OUT to the receiver; nothing ever listens inbound.
+# The agent dials OUT to the receiver; nothing ever listens inbound
+# except the owner-only local status Unix socket.
 
 require "bundler/setup"
 $stdout.sync = true
 $stderr.sync = true
 
-require_relative "../config/environment"
+require_relative "../lib/grapevine/cli"
 
 exit(Grapevine::CLI.run(ARGV))

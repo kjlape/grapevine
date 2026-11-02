@@ -225,6 +225,12 @@ class PairStartTest < ActiveSupport::TestCase
 
     def shutdown
       @shutdown_done = true
+      # Full-suite runs may invoke after_run where this fixture never
+      # started (state lives in the fork that ran the tests): empty
+      # state means nothing to tear down, never a crash.
+      @shutdown_errors ||= []
+      @owned_pids ||= []
+      @owned_groups ||= []
       kill_owned_groups(signal: "TERM")
       reap_owned_pids(deadline: 10)
       verify_no_survivors
@@ -276,13 +282,14 @@ class PairStartTest < ActiveSupport::TestCase
     end
 
     def assert_clean_shutdown!
+      @shutdown_errors ||= []
       raise("shutdown errors: #{@shutdown_errors.join("; ")}") if @shutdown_errors.any?
     end
 
     Minitest.after_run do
       PairStartTest.shutdown unless PairStartTest.instance_variable_get(:@shutdown_done)
       PairStartTest.assert_clean_shutdown!
-      survivors = PairStartTest.owned_groups.reject do |pgid|
+      survivors = (PairStartTest.owned_groups || []).reject do |pgid|
         begin
           Process.kill(0, pgid)
           false

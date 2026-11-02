@@ -93,6 +93,11 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
 
     def shutdown
       @shutdown_done = true
+      # See ReconnectStatusTest.shutdown: full-suite runs may invoke this
+      # where the fixture never started; never crash on empty state.
+      @shutdown_errors ||= []
+      @owned_pids ||= []
+      @owned_groups ||= []
       kill_owned_groups(signal: "TERM")
       reap_owned_pids(deadline: 10)
       verify_no_survivors
@@ -110,7 +115,7 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
     Minitest.after_run do
       TunnelDeliveryTest.shutdown unless TunnelDeliveryTest.instance_variable_get(:@shutdown_done)
       TunnelDeliveryTest.assert_clean_shutdown!
-      survivors = TunnelDeliveryTest.owned_groups.reject do |pgid|
+      survivors = (TunnelDeliveryTest.owned_groups || []).reject do |pgid|
         begin
           Process.kill(0, pgid)
           false
@@ -123,6 +128,7 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
     end
 
     def assert_clean_shutdown!
+      @shutdown_errors ||= []
       raise("shutdown errors: #{@shutdown_errors.join("; ")}") if @shutdown_errors.any?
     end
 
