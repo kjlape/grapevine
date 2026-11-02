@@ -8,12 +8,10 @@ development:
 test:
   adapter: test
 
+# Grapevine never broadcasts through a pub/sub adapter: webhook envelopes
+# are transmitted directly to the attached agent's channel, in-process.
+# A single-process Puma deployment is therefore a hard requirement and the
+# async adapter here is a no-op safety net — no payload ever reaches any
+# database-backed adapter (Solid Cable is deliberately not enabled).
 production:
-  adapter: solid_cable
-  connects_to:
-    database:
-      writing: cable
-  polling_interval: 0.1.seconds
-  message_retention: 1.day
-  writer_batch_size: 4
-  writer_batch_delay: 0.001.seconds
+  adapter: async

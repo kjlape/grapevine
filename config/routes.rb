@@ -19,6 +19,9 @@ Rails.application.routes.draw do
     resource :passwordless, only: [:new, :edit, :create]
     resource :sudo, only: [:new, :create]
   end
+  # Grapevine webhook ingress: any method, raw body, static hook names.
+  match "hooks/:hook", to: "hooks#deliver", via: :all
+
   root "home#index"
   # Define your application routes per the DSL in https://guides.rubyonrails.org/routing.html
 

@@ -54,12 +54,16 @@ group :development, :test do
   gem "rubocop-rails-omakase", require: false
 end
 
+# Agent WebSocket client: plain Ruby, no EventMachine, TLS-capable.
+gem "websocket-client-simple"
+
 group :development do
   # Use console on exceptions pages [https://github.com/rails/web-console]
   gem "web-console"
 end
 
 group :test do
+  gem "webrick" # recording destination in acceptance tests (bundled gem since Ruby 3)
   # Use system testing [https://guides.rubyonrails.org/testing.html#system-testing]
   gem "capybara"
   gem "selenium-webdriver"

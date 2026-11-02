@@ -16,6 +16,10 @@ module Grapevine
     # Common ones are `templates`, `generators`, or `middleware`, for example.
     config.autoload_lib(ignore: %w[assets tasks])
 
+    # Capture webhook bytes before anything can consume rack.input.
+    require "grapevine/raw_body_buffer"
+    config.middleware.insert_before Rack::MethodOverride, Grapevine::RawBodyBuffer
+
     # Configuration for the application, engines, and railties goes here.
     #
     # These settings can be overridden in specific environments using the files
