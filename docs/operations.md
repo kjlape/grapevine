@@ -77,7 +77,12 @@ last event:  +2m 41s after agent start delivered from hooks/gh-ci (8f3a…)
   it) instead of destroying operator data. The socket is bound with
   owner-only permissions from creation (umask 077, then 0600) and a
   lost bind race with another agent is reported as "already served",
-  never a crash. Shutdown unlinks only the socket this process created.
+  never a crash. Shutdown unlinks only the exact socket inode this
+  process bound (dev/ino are recorded at bind): a socket placed at the
+  path by another process is never destroyed. A listener that accepts
+  connections but answers slowly or not at all is conservatively
+  treated as live — its socket is never unlinked; an operator must
+  stop the hung agent manually.
 - Rollback: stop the agent, restore the previous binaries/config, remove
   only the verified stale owner-owned socket. Do not replay requests;
   providers received errors during the downtime.

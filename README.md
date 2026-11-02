@@ -14,8 +14,10 @@ You use whatever is already available in your private networking setup. Ideally 
 
 This project is aspirational. There is no code here yet.
 
-**Update:** slices 01–03 of the MVP cycle build the bridge itself; see
-`docs/setup.md` and `docs/transport.md`. Slice 04 adds the deployment
+**Update:** all four MVP slices (01–04, including recovery/status and
+the recovery-safety review fixes) are code complete with acceptance
+coverage; see `docs/setup.md`, `docs/transport.md` and
+`docs/operations.md`. Slice 04 adds the deployment
 and observation layer:
 
 - `docs/deployment.md` — ordered operator runbook, proxy allowlist,

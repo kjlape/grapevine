@@ -249,9 +249,11 @@ module Grapevine
       return if @status_path == "off"
       @status_server = Status::Server.new(lifecycle: @lifecycle, path: @status_path, logger: @logger).start
       @logger.info "grapevine agent: status socket #{@status_path}"
-    rescue Status::InUseError => e
-      # Another live agent owns the socket; the tunnel still runs, but the
-      # operator must know status is not observable from this process.
+    rescue Status::InUseError, Status::UnsafePathError => e
+      # Another live agent owns the socket, or the configured path holds
+      # something this agent must never remove (regular file, symlink);
+      # the tunnel still runs, but the operator must know status is not
+      # observable from this process.
       @logger.warn "grapevine agent: status unavailable: #{e.message}"
     end
 

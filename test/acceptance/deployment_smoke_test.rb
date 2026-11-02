@@ -51,6 +51,12 @@ class DeploymentSmokeTest < ActiveSupport::TestCase
 
     def shutdown
       @shutdown_done = true
+      # Full-suite runs may invoke after_run where this fixture never
+      # started (state lives in the process that ran the tests): empty
+      # state means nothing to tear down, never a crash.
+      @shutdown_errors ||= []
+      @owned_pids ||= []
+      @owned_groups ||= []
       kill_owned_groups(signal: "TERM")
       reap_owned_pids(deadline: 10)
       verify_no_survivors
@@ -295,7 +301,7 @@ class DeploymentSmokeTest < ActiveSupport::TestCase
 
   def teardown
     return if self.class.instance_variable_get(:@shutdown_done)
-    errors = self.class.shutdown_errors
+    errors = self.class.shutdown_errors.to_a
     assert_empty errors, "owned process teardown must be clean"
   end
 

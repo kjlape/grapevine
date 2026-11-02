@@ -62,6 +62,11 @@ module Grapevine
           raise InUseError, "status socket #{@path} is already served by a running agent"
         end
         @owns_socket = true
+        # Record the exact inode we bound: stop() unlinks the path only
+        # while it still holds THIS socket, so a socket placed at the
+        # path by another process after our bind is never destroyed.
+        st = File.lstat(@path)
+        @socket_id = [st.dev, st.ino]
         begin
           File.chmod(0o600, @path)
         rescue StandardError
@@ -72,15 +77,15 @@ module Grapevine
       end
 
       # Unlinks only the socket THIS server created, and only if the path
-      # is still that socket: a path that was replaced by another process
-      # (or was never bound here) is left alone.
+      # still holds that exact inode (dev/ino): a path that was replaced
+      # by another process (or was never bound here) is left alone.
       def stop
         @thread&.kill
         @thread&.join(1)
         @server&.close rescue nil
-        return unless @owns_socket
+        return unless @owns_socket && @socket_id
         st = File.lstat(@path) rescue nil
-        File.unlink(@path) if st&.socket?
+        File.unlink(@path) if st&.socket? && [st.dev, st.ino] == @socket_id
       rescue StandardError
         nil
       end
@@ -112,7 +117,10 @@ module Grapevine
         raise UnsafePathError,
               "refusing to bind status socket #{@path}: path holds a #{st.ftype}" unless st.socket?
 
-        # Live: another agent is answering — never remove its socket.
+        # Live: another agent is listening on the path — never remove its
+        # socket. Anything that ACCEPTS a connection counts as live: a
+        # responsive-but-slow listener whose answer times out must not be
+        # unlinked, so silence conservatively counts as "in use".
         raise InUseError, "status socket #{@path} is already served by a running agent" if live_socket?
 
         # Stale: previous agent died without cleanup. Verified dead above;
@@ -120,11 +128,12 @@ module Grapevine
         File.unlink(@path)
       end
 
+      # Conservative liveness: a path is only "dead" when nothing accepts
+      # a connection on it (ENOENT, ECONNREFUSED, not a socket). A hung,
+      # slow or silent listener ACCEPTS — it stays live, its socket is
+      # never unlinked, and binding fails with InUseError instead.
       def live_socket?
-        Status.query(@path)
-        true
-      rescue StandardError
-        false
+        Status.listening?(@path)
       end
 
       def accept_loop
@@ -146,6 +155,23 @@ module Grapevine
           client.close rescue nil
         end
       end
+    end
+
+    # Conservative liveness probe: true only when something ACCEPTS a
+    # connection on the path. Read timeouts or malformed answers do NOT
+    # make a listener "dead" — a path whose listener accepts but never
+    # answers is reported live (in use) so its socket is never unlinked.
+    # Callers that need an actual snapshot use .query instead.
+    def self.listening?(path)
+      UNIXSocket.new(path).close
+      true
+    rescue Errno::ENOENT, Errno::ECONNREFUSED, Errno::ENOTSOCK, IOError
+      # Nothing answered the connection attempt: nothing live to preserve.
+      false
+    rescue Errno::EACCES, Errno::EPERM
+      # A permission barrier prevents proving the path dead; conservatively
+      # report it live so it is never unlinked.
+      true
     end
 
     # Fetch one snapshot. Returns the parsed hash or nil when no live agent

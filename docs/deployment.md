@@ -85,6 +85,18 @@ bin/grapevine-smoke --receiver https://<host> --hook <hook> --public
 - `GRAPEVINE_PAIR_TOKEN` is receiver-wide: rotation changes the receiver
   env and every agent config at the same time; mismatched windows reject
   connections and providers see errors (their retries apply).
+- **Token appears in the tunnel URL query string.** The agent
+  authenticates `/cable` with `?token=…&hooks=…` (`Agent#build_ws_url`).
+  Anything that observes that request in plaintext — notably a
+  TLS-terminating proxy such as the bundled Caddy — can see it.
+  Mitigations, in order of reliance: the packaged `deploy/Caddyfile`
+  enables **no access logging** (no `log` directive), so the token is
+  not written to proxy logs by default; if you enable access logging,
+  redact query strings (Caddy `log` with the `query` field deleted) or
+  treat the log destination as secret-bearing; rotate the receiver-wide
+  token with the documented rotation procedure if exposure is
+  suspected. No claim is made that the token is hidden from the
+  TLS-terminating proxy itself.
 - Tokens never appear in images (`.dockerignore` excludes
   `grapevine.toml`, `deploy/`; policy tests enforce this), logs, or this
   documentation.

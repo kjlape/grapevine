@@ -3,6 +3,7 @@
 require "test_helper"
 require "fileutils"
 require "socket"
+require "timeout"
 
 # Slice-03 review fixes: the status socket server must never destroy
 # anything that is not a socket at its configured path, must treat a
@@ -72,16 +73,16 @@ class StatusTest < ActiveSupport::TestCase
     holder_thread = Thread.new do
       loop do
         client = holder.accept
-        client.write("{}\n")
+        answered << 1 # probe connected: that is all we need to prove
+        client.write("{}\n") rescue nil
         client.close rescue nil
-        answered << 1
       end
     rescue StandardError
       nil
     end
     error = assert_raises(Grapevine::Status::InUseError) { start_server }
     assert_match(/already served/, error.message)
-    assert_equal 1, answered.size, "liveness probe was not answered"
+    Timeout.timeout(5) { answered.pop } # probe connected (accept may lag)
     assert File.socket?(@path), "the live socket was removed"
   ensure
     holder_thread&.kill
@@ -116,6 +117,54 @@ class StatusTest < ActiveSupport::TestCase
     assert File.socket?(moved), "stop removed the moved socket path"
   ensure
     File.delete(moved) if defined?(moved) && moved && File.socket?(moved)
+  end
+
+  test "a responsive-but-silent listener is conservatively live and never unlinked" do
+    # Accepts connections but never answers: a read timeout must count as
+    # "in use", not "stale" — the socket of a slow/hung live agent must
+    # never be unlinked by a starting agent.
+    holder = UNIXServer.new(@path)
+    accepted = Queue.new
+    holder_thread = Thread.new do
+      loop do
+        client = holder.accept
+        accepted << 1
+        sleep 30 # hold the connection open, never answer
+      end
+    rescue StandardError
+      nil
+    end
+    error = assert_raises(Grapevine::Status::InUseError) { start_server }
+    assert_match(/already served/, error.message)
+    Timeout.timeout(5) { accepted.pop } # probe connected (accept may lag)
+    assert File.socket?(@path), "the silent listener's socket was unlinked"
+  ensure
+    holder_thread&.kill
+    holder_thread&.join(1)
+    holder&.close
+    File.unlink(@path) if File.socket?(@path)
+  end
+
+  test "stop preserves a replacement socket bound at the same path" do
+    server = start_server
+    assert File.socket?(@path)
+
+    # Another agent takes over the path with its OWN socket after ours was
+    # moved aside: our stop must unlink only our inode, never the newcomer.
+    moved = File.join(@dir, "ours.sock")
+    FileUtils.mv(@path, moved)
+    newcomer = UNIXServer.new(@path)
+
+    server.stop
+    assert File.socket?(@path), "stop unlinked a socket it did not create"
+    begin
+      UNIXSocket.new(@path).close # replacement socket still connectable
+    rescue StandardError
+      flunk "replacement socket was damaged"
+    end
+    newcomer.close
+    File.unlink(@path)
+    File.delete(moved) if File.socket?(moved)
   end
 
   test "query returns nil for a path holding a regular file instead of raising" do
