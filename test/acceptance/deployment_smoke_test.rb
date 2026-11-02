@@ -65,6 +65,10 @@ class DeploymentSmokeTest < ActiveSupport::TestCase
       @shutdown_errors << "shutdown error: #{e.class}: #{e.message}"
     end
 
+    def assert_clean_shutdown!
+      raise("shutdown errors: #{@shutdown_errors.join("; ")}") if @shutdown_errors.any?
+    end
+
     def write_config
       File.write(@config_path, <<~TOML)
         receiver = "http://127.0.0.1:#{@receiver_port}"
@@ -264,6 +268,24 @@ class DeploymentSmokeTest < ActiveSupport::TestCase
       end
       raise("nothing listening on port #{port}")
     end
+  end
+
+  # Prove no owned subprocess survives, on every code path (success,
+  # test failure, startup failure). Raises — failing the invocation —
+  # if any owned group leaks or teardown reported errors.
+  Minitest.after_run do
+    DeploymentSmokeTest.shutdown unless DeploymentSmokeTest.instance_variable_get(:@shutdown_done)
+    DeploymentSmokeTest.assert_clean_shutdown!
+    survivors = DeploymentSmokeTest.owned_groups.reject do |pgid|
+      begin
+        Process.kill(0, pgid)
+        false
+      rescue Errno::ESRCH
+        true
+      end
+    end
+    raise("leaked subprocess groups: #{survivors.inspect}") if survivors.any?
+    warn "deployment smoke: all owned subprocess groups verified dead"
   end
 
   setup do
