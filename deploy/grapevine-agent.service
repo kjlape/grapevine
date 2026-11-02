@@ -1,0 +1,46 @@
+# systemd unit for the Grapevine agent on the PRIVATE host.
+#
+# Install as /etc/systemd/system/grapevine-agent.service, then:
+#   systemctl daemon-reload
+#   systemctl enable --now grapevine-agent
+#
+# The agent dials OUT to the receiver and to the configured internal
+# destinations. It opens NO inbound listener — do not add one, and do
+# not open firewall ports for it.
+
+[Unit]
+Description=Grapevine webhook bridge agent (outbound-only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=grapevine
+Group=grapevine
+# /etc/grapevine/agent.env must contain GRAPEVINE_CONFIG=/etc/grapevine/grapevine.toml
+EnvironmentFile=/etc/grapevine/agent.env
+WorkingDirectory=/opt/grapevine
+ExecStart=/opt/grapevine/bin/grapevine start
+# The tunnel is stateless: reconnect on any exit. Reconnect/backoff
+# behavior is implemented in the agent itself.
+Restart=always
+RestartSec=5
+
+# Hardening: outbound network only, no privileges, no inbound services.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Read/write only the config and state directories it owns.
+ReadWritePaths=/etc/grapevine
+
+[Install]
+WantedBy=multi-user.target

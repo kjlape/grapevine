@@ -13,3 +13,18 @@ You use whatever is already available in your private networking setup. Ideally 
 ## Status
 
 This project is aspirational. There is no code here yet.
+
+**Update:** slices 01–03 of the MVP cycle build the bridge itself; see
+`docs/setup.md` and `docs/transport.md`. Slice 04 adds the deployment
+and observation layer:
+
+- `docs/deployment.md` — ordered operator runbook, proxy allowlist,
+  secrets, rollback. **A real deployment has not been performed**; it
+  is operator-owned and blocked on real DNS/TLS and credentials.
+- `docs/evaluation.md` — the two-week real-provider evaluation record.
+  **Not started**; no delivery evidence exists.
+- `bin/grapevine-smoke` — smoke checks for a deployed topology
+  (`--public` also verifies the deny-by-default proxy policy).
+- `deploy/` — `compose.yml`, `Caddyfile`, `grapevine-agent.service`.
+  The receiver runs exactly one Puma process; the agent is
+  outbound-only and never listens inbound.

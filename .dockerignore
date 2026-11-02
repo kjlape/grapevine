@@ -49,3 +49,17 @@
 # Ignore Docker-related files
 /.dockerignore
 /Dockerfile*
+
+# Grapevine: operator secrets and local artifacts never enter images.
+# The shared tunnel token lives in grapevine.toml (agent-side) and
+# receiver.env / master.key (receiver-side); webhook fixtures and
+# local status sockets stay off the image too.
+/grapevine.toml
+/grapevine.toml.*
+/deploy
+/deploy/**
+/slices
+/pitches
+/test
+/docs
+/tmp/grapevine-*

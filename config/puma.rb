@@ -26,7 +26,10 @@
 # be configured to provide at least as many connections as the number of
 # threads. This includes Active Record's `pool` parameter in `database.yml`.
 # Grapevine: the in-process attachment registry requires exactly one
-# Puma worker. WEB_CONCURRENCY is deliberately ignored.
+# Puma worker. WEB_CONCURRENCY is deliberately ignored and workers are
+# pinned to single-process mode — scaling this horizontally would split
+# the registry and silently strand attached agents.
+workers 0
 threads 8, 16 # headroom for ingress threads alongside the Cable worker pool
 
 # Specifies the `port` that Puma will listen on to receive requests; default is 3000.

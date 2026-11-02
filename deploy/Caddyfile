@@ -1,0 +1,33 @@
+# Grapevine public proxy policy: deny-by-default.
+#
+# Exactly three things are public:
+#   /hooks/*  raw webhook ingress (static hook names, receiver-owned)
+#   /cable    authenticated Action Cable tunnel attachment (agent secret)
+#   /up       liveness probe for the local orchestrator
+#
+# Everything else — the generated Rails scaffold UI, account/auth routes,
+# masquerade, debug and profiler endpoints — is denied with 404 at the
+# proxy and never reaches the receiver. Edit `grapevine.example.com` and
+# the `receiver` upstream name if your deployment differs.
+
+grapevine.example.com {
+	encode zstd gzip
+
+	@mvp path /hooks/* /cable /up
+	handle @mvp {
+		# Bodies are proxied raw: method, opaque bytes, end-to-end
+		# headers and query string pass through untouched.
+		reverse_proxy receiver:3000 {
+			flush_interval -1
+		}
+	}
+
+	# Deny everything else. No index page, no UI, no debug surface.
+	respond 404
+}
+
+# Optional: redirect plain HTTP. Caddy's automatic HTTPS already does
+# this per-site; keep the port-80 listener for ACME challenges only.
+http://grapevine.example.com {
+	redir https://{host}{uri} 308
+}

@@ -1,0 +1,60 @@
+# Grapevine public receiver topology.
+#
+# Exactly two containers, on the public host:
+#   caddy    — the ONLY thing with published ports. TLS terminates here and
+#              the Caddyfile allowlist decides what reaches the receiver.
+#   receiver — one Puma process, NO published ports, reachable only by
+#              caddy over the internal compose network.
+#
+# The agent never runs here. It runs on a private host, dials OUT to the
+# public receiver, and is supervised by deploy/grapevine-agent.service.
+#
+# Secrets come from deploy/receiver.env (git-ignored, chmod 600):
+#   RAILS_MASTER_KEY=...
+#   GRAPEVINE_PAIR_TOKEN=...
+#   GRAPEVINE_HOOKS=gh-ci,stripe-billing
+#   GRAPEVINE_ALLOWED_ORIGINS=https://grapevine.example.com
+#
+# One receiver process is a hard requirement (in-process attachment
+# registry): never scale the receiver service, never set WEB_CONCURRENCY.
+
+services:
+  receiver:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: grapevine-receiver:local
+    restart: unless-stopped
+    env_file: receiver.env
+    environment:
+      RAILS_ENV: production
+      # Single-process on purpose; config/puma.rb also fixes workers to 0.
+      WEB_CONCURRENCY: "1"
+    volumes:
+      # Scaffold database (cache/queue only — no webhook payloads are ever
+      # stored). Back this directory up before template migrations.
+      - ./data:/rails/storage
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/up"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - receiver
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

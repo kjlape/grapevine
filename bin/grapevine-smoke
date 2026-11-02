@@ -1,0 +1,152 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# bin/grapevine-smoke — deployed-topology smoke test (slice 04).
+#
+# Black-box HTTP client against a running Grapevine receiver (directly,
+# or through the public TLS proxy). Performs no metrics collection and
+# stores no webhook payloads; each check sends one synthetic request.
+#
+# Usage:
+#   grapevine-smoke --receiver https://grapevine.example.com --hook gh-ci
+#
+# Options:
+#   -r, --receiver URL        base URL of the receiver or public proxy
+#                             (default: $GRAPEVINE_SMOKE_RECEIVER)
+#   -H, --hook NAME           provisioned hook name to test ingress
+#                             (default: $GRAPEVINE_SMOKE_HOOK)
+#       --public              the receiver URL is the public TLS proxy:
+#                             also assert deny-by-default for generated
+#                             UI/auth routes and that /up is allowed
+#       --expect-tunnel-down  expect delivery to FAIL (agent detached);
+#                             success is a failure of this check
+#       --skip-delivery       only run routing/deny checks
+#   -h, --help
+#
+# Exit 0 when every check passes, 1 otherwise. Never prints webhook
+# bodies or secrets; output is check names and HTTP status codes only.
+
+require "bundler/setup"
+require "net/http"
+require "uri"
+require "securerandom"
+require "optparse"
+
+class GrapevineSmoke
+  DENIED_STATUSES = [403, 404].freeze
+
+  def initialize(receiver:, hook:, public_proxy:, expect_tunnel_down:, skip_delivery:)
+    @receiver = receiver
+    @hook = hook
+    @public_proxy = public_proxy
+    @expect_tunnel_down = expect_tunnel_down
+    @skip_delivery = skip_delivery
+    @results = []
+  end
+
+  def run
+    checks.each do |name|
+      begin
+        ok, detail = yield_check(name)
+      rescue StandardError => e
+        ok, detail = false, "#{e.class}: #{e.message}"
+      end
+      @results << [name, ok, detail]
+      puts(format("%s %s%s", ok ? "✓" : "✗", name, detail.empty? ? "" : " — #{detail}"))
+    end
+    passed = @results.count { |_, ok, _| ok }
+    puts("#{passed}/#{@results.size} checks passed against #{@receiver}")
+    passed == @results.size ? 0 : 1
+  end
+
+  private
+
+  def checks
+    list = []
+    list << :provisioned_hook_delivery unless @skip_delivery
+    list << :unknown_hook_is_404
+    if @public_proxy
+      list += [:root_page_denied, :sign_in_denied, :registration_denied, :health_probe_allowed]
+    end
+    list
+  end
+
+  def yield_check(name)
+    case name
+    when :provisioned_hook_delivery
+      status, body = request(:post, "/hooks/#{@hook}", synthetic_body)
+      if @expect_tunnel_down
+        ok = status == 503 || status == 504
+        [ok, "status #{status} (tunnel-down error surfaced)"]
+      elsif status.between?(200, 299)
+        [true, "status #{status}"]
+      else
+        [false, "status #{status}, body=#{body.inspect[0, 80]}"]
+      end
+    when :unknown_hook_is_404
+      status, = request(:post, "/hooks/__grapevine_smoke_unknown__", synthetic_body)
+      [status == 404, "status #{status}"]
+    when :root_page_denied
+      check_denied(:get, "/")
+    when :sign_in_denied
+      check_denied(:get, "/sign_in")
+    when :registration_denied
+      check_denied(:get, "/sign_up")
+    when :health_probe_allowed
+      status, = request(:get, "/up")
+      [status == 200, "status #{status}"]
+    end
+  end
+
+  def check_denied(method, path)
+    status, = request(method, path)
+    if DENIED_STATUSES.include?(status)
+      [true, "status #{status} (denied at proxy)"]
+    else
+      [false, "status #{status} — #{path} is publicly reachable, proxy allowlist is wrong"]
+    end
+  end
+
+  def synthetic_body
+    # Opaque synthetic bytes with a nonce; no provider payload is copied.
+    "grapevine-smoke #{Time.now.utc.iso8601} #{SecureRandom.hex(8)}\n"
+  end
+
+  def request(method, path, body = nil)
+    uri = URI.join(@receiver.sub(%r{/\z}, ""), path)
+    http = Net::HTTP.new(uri.host, uri.port)
+    http.use_ssl = uri.scheme == "https"
+    http.open_timeout = 10
+    http.read_timeout = 30
+    response = case method
+               when :post
+                 req = Net::HTTP::Post.new(uri)
+                 req["Content-Type"] = "application/octet-stream"
+                 req.body = body
+                 http.request(req)
+               else
+                 http.request(Net::HTTP::Get.new(uri))
+               end
+    [response.code.to_i, response.body.to_s]
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  options = {public_proxy: false, expect_tunnel_down: false, skip_delivery: false}
+  parser = OptionParser.new do |o|
+    o.on("-r", "--receiver URL") { |v| options[:receiver] = v }
+    o.on("-H", "--hook NAME") { |v| options[:hook] = v }
+    o.on("--public") { options[:public_proxy] = true }
+    o.on("--expect-tunnel-down") { options[:expect_tunnel_down] = true }
+    o.on("--skip-delivery") { options[:skip_delivery] = true }
+    o.on("-h", "--help") { puts o; exit 0 }
+  end
+  parser.parse!
+
+  options[:receiver] ||= ENV["GRAPEVINE_SMOKE_RECEIVER"]
+  options[:hook] ||= ENV["GRAPEVINE_SMOKE_HOOK"]
+  missing = %i[receiver hook].select { |k| options[k].to_s.empty? }
+  abort "grapevine-smoke: missing --#{missing.join(' --')}" unless missing.empty?
+
+  exit(GrapevineSmoke.new(**options).run)
+end
