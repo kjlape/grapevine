@@ -153,7 +153,7 @@ module Grapevine
     end
 
     test "unknown hook names cannot be attached through the channel" do
-      assert_not Grapevine::Config.allowed_hook?("not-allowed")
+      assert_not Grapevine::ReceiverConfig.allowed_hook?("not-allowed")
       assert_nil Receiver.attachment("not-allowed")
     end
   end

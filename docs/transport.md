@@ -36,13 +36,14 @@ JSON losslessly. The receiver never parses payload content.
 
 ## Preservation rules and unavoidable exceptions
 
-**Preserved end-to-end:** method, path + query string, body bytes, and
+**Preserved end-to-end:** method, query string, body bytes, and
 all end-to-end headers (including signing headers such as
 `X-Hub-Signature-256`, and repeated values — see below).
 
 **Exceptions (documented, explicit):**
 
 - `Host` — rewritten by the destination's HTTP stack.
+- Request path — the destination receives its own configured endpoint path; the original **query string** is preserved verbatim.
 - Hop-by-hop headers (`Connection`, `Keep-Alive`, `TE`, `Trailer`,
   `Transfer-Encoding`, `Upgrade`, `Proxy-*`) and `Content-Length` are
   stripped in both directions; framing is re-derived by each HTTP stack.

@@ -40,8 +40,7 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
       begin
         start_destination
         start_receiver
-        start_agent(HOOK, @destination_port, "log/test-agent.log")
-        start_agent(DEAD_HOOK, @dead_destination_port, "log/test-agent-dead.log")
+        start_agent("log/test-agent.log")
       rescue => e
         # Failure path: tear down everything we own before surfacing.
         shutdown
@@ -99,7 +98,8 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
       verify_no_survivors
       @destination_server&.shutdown
       @destination_server = nil
-      [@receiver_log, @agent_log, @agent_dead_log].compact.each(&:close)
+      [@receiver_log, @agent_log].compact.each(&:close)
+      File.delete(@config_path) if @config_path rescue nil
     rescue => e
       @shutdown_errors << "shutdown error: #{e.class}: #{e.message}"
     end
@@ -180,26 +180,31 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
       }
     end
 
-    # One agent process per hook, in its own process group.
-    def start_agent(hook, destination_port, log_path)
+    # Slice-02 agents are config-driven: one `grapevine start` attaches
+    # BOTH hooks (live + dead destination) over one owned connection.
+    def start_agent(log_path)
+      @config_path = File.join(Dir.tmpdir, "grapevine-tunnel-#{Process.pid}.toml")
+      File.write(@config_path, <<~TOML)
+        receiver = "http://127.0.0.1:#{@receiver_port}"
+
+        [hooks."#{HOOK}"]
+        token      = "acceptance-secret-token"
+        forward_to = "http://127.0.0.1:#{@destination_port}/events"
+
+        [hooks."#{DEAD_HOOK}"]
+        token      = "acceptance-secret-token"
+        forward_to = "http://127.0.0.1:#{@dead_destination_port}/events"
+      TOML
       log = File.open(log_path, "w")
-      env = {
-        "RAILS_ENV" => "test",
-        "GRAPEVINE_RECEIVER_URL" => "http://127.0.0.1:#{@receiver_port}",
-        "GRAPEVINE_HOOK" => hook,
-        "GRAPEVINE_TOKEN" => "acceptance-secret-token",
-        "GRAPEVINE_DESTINATION" => "http://127.0.0.1:#{destination_port}"
-      }
-      note_child(Process.spawn(env, "bin/grapevine", pgroup: true, out: log, err: log))
-      log_path = log.path
+      note_child(Process.spawn({"RAILS_ENV" => "test"}, "bin/grapevine", "start",
+        "--config", @config_path, pgroup: true, out: log, err: log))
       Timeout.timeout(30) do
-        sleep 0.2 until File.read(log_path).include?("tunnel attached")
+        sleep 0.2 until File.read(log.path).include?("tunnel attached")
       end
-      @agent_log = log if hook == HOOK
-      @agent_dead_log = log if hook == DEAD_HOOK
-    rescue Timeout::Error
+      @agent_log = log
+    rescue Timeout::Error, StandardError => e
       kill_owned_groups(signal: "TERM")
-      raise "agent for #{hook} never attached (see #{log_path})"
+      raise("agent never attached: #{e.class}: #{e.message}")
     end
 
     def wait_for_port(port, attempts: 200)
@@ -247,7 +252,7 @@ class TunnelDeliveryTest < ActiveSupport::TestCase
     request = self.class.instance_variable_get(:@destination_requests).last
     assert request, "destination saw no request"
     assert_equal "POST", request[:method]
-    assert_equal "/hooks/#{HOOK}?provider=gh&event=push", request[:path]
+    assert_equal "/events?provider=gh&event=push", request[:path]
     assert_equal BINARY_BODY.bytesize, request[:body].bytesize
     assert_equal BINARY_BODY, request[:body] # byte fidelity, real sockets
     assert_equal ["sha256=f00d"], request[:headers]["x-signature"] # signing input preserved

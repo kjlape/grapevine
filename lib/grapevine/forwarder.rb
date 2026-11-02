@@ -23,9 +23,9 @@ module Grapevine
       @timeout = timeout
     end
 
-    # `envelope` is a Grapevine::Protocol request envelope. The path and
-    # query from the original request are appended to the configured
-    # destination base URL. Never follows redirects.
+    # `envelope` is a Grapevine::Protocol request envelope. The
+    # destination's configured path is used as-is; the original request's
+    # query string is preserved verbatim. Never follows redirects.
     def deliver(envelope)
       uri = merge_uri(envelope["path"].to_s)
       http = Net::HTTP.new(uri.host, uri.port)
@@ -49,9 +49,9 @@ module Grapevine
 
     def merge_uri(path_with_query)
       base = @uri.dup
-      path, _, query = path_with_query.partition("?")
-      merged_path = File.join(base.path.delete_suffix("/"), path.start_with?("/") ? path : "/#{path}")
-      base.path = merged_path
+      _path, _, query = path_with_query.partition("?")
+      # The configured destination path is the endpoint; the original
+      # query string rides along verbatim.
       base.query = query unless query.empty?
       base
     end

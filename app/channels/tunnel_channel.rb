@@ -6,7 +6,7 @@
 class TunnelChannel < ActionCable::Channel::Base
   def subscribed
     hook = params[:hook].to_s
-    return reject unless Grapevine::Config.allowed_hook?(hook)
+    return reject unless Grapevine::ReceiverConfig.allowed_hook?(hook)
 
     @link = Grapevine::AgentLink.new(self)
     return reject unless Grapevine::Receiver.attach(hook, @link)

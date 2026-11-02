@@ -1,0 +1,23 @@
+# Grapevine agent configuration.
+#
+# This file contains a shared secret: keep it outside any repository and
+# make it owner-only (`chmod 600 grapevine.toml`). Secrets are provisioned
+# out of band by the receiver operator — never minted by a public endpoint.
+
+# The public receiver host (as deployed; use http://HOST:PORT in local dev).
+receiver = "grapevine.example.com"
+
+[hooks.gh-ci]
+# Receiver-wide shared secret. The SAME token must appear in every hook
+# block — conflicting values are rejected before any networking.
+token      = "replace-with-receiver-shared-secret"
+# The one fixed local destination for this hook. Webhooks are forwarded
+# verbatim; nothing on the wire can change this destination.
+forward_to = "http://ci.internal:8080/github-events"
+
+# Additional hooks use the same receiver-wide token and their own fixed
+# destination. All hooks ride ONE outbound connection.
+#
+# [hooks.stripe-billing]
+# token      = "replace-with-receiver-shared-secret"
+# forward_to = "http://billing.internal:9000/stripe"

@@ -5,7 +5,7 @@
 # receiver side remains environment-driven.
 
 module Grapevine
-  module Config
+  module ReceiverConfig
     module_function
 
     def pair_token
@@ -47,4 +47,4 @@ module Grapevine
   end
 end
 
-Rails.application.config.action_cable.allowed_request_origins = Grapevine::Config.allowed_origins
+Rails.application.config.action_cable.allowed_request_origins = Grapevine::ReceiverConfig.allowed_origins

@@ -56,6 +56,8 @@ end
 
 # Agent WebSocket client: plain Ruby, no EventMachine, TLS-capable.
 gem "websocket-client-simple"
+# Agent configuration format (slice 02)
+gem "toml-rb"
 
 group :development do
   # Use console on exceptions pages [https://github.com/rails/web-console]

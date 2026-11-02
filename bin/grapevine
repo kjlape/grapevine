@@ -1,48 +1,13 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Grapevine agent launcher (slice 01 development inputs).
-#
-#   GRAPEVINE_RECEIVER_URL=https://grapevine.example.com \
-#   GRAPEVINE_HOOK=my-service \
-#   GRAPEVINE_TOKEN=... \
-#   GRAPEVINE_DESTINATION=http://127.0.0.1:4000 \
-#   GRAPEVINE_DELIVERY_TIMEOUT=15 \
-#   bin/grapevine
-#
-# The agent dials out to the receiver; nothing ever listens inbound.
+# Grapevine agent CLI. See `grapevine --help`.
+# The agent dials OUT to the receiver; nothing ever listens inbound.
 
 require "bundler/setup"
 $stdout.sync = true
 $stderr.sync = true
+
 require_relative "../config/environment"
 
-receiver = ENV["GRAPEVINE_RECEIVER_URL"]
-hook     = ENV["GRAPEVINE_HOOK"]
-token    = ENV["GRAPEVINE_PAIR_TOKEN"] || ENV["GRAPEVINE_TOKEN"]
-destination = ENV["GRAPEVINE_DESTINATION"]
-
-missing = {
-  "GRAPEVINE_RECEIVER_URL" => receiver,
-  "GRAPEVINE_HOOK" => hook,
-  "GRAPEVINE_TOKEN" => token,
-  "GRAPEVINE_DESTINATION" => destination
-}.select { |_, v| v.to_s.empty? }
-
-if missing.any?
-  warn "grapevine agent: missing #{missing.keys.join(', ')}"
-  exit 1
-end
-
-agent = Grapevine::Agent.new(
-  receiver_url: receiver, hook: hook, token: token,
-  destination: destination,
-  timeout: Float(ENV["GRAPEVINE_DELIVERY_TIMEOUT"] || 15)
-)
-
-begin
-  agent.run
-rescue StandardError => e
-  warn "grapevine agent: #{e.message}"
-  exit 1
-end
+exit(Grapevine::CLI.run(ARGV))

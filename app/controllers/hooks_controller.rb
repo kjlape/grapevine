@@ -15,13 +15,13 @@ class HooksController < ActionController::API # rubocop:disable Rails/Applicatio
     envelope = Grapevine::Protocol.request_from_rack(
       request.env,
       hook: params[:hook],
-      max_body_bytes: Grapevine::Config.max_body_bytes
+      max_body_bytes: Grapevine::ReceiverConfig.max_body_bytes
     )
 
     outcome = Grapevine::Receiver.deliver(
       params[:hook], envelope,
-      timeout: Grapevine::Config.delivery_timeout,
-      max_inflight: Grapevine::Config.max_inflight
+      timeout: Grapevine::ReceiverConfig.delivery_timeout,
+      max_inflight: Grapevine::ReceiverConfig.max_inflight
     )
 
     case outcome.status
@@ -45,7 +45,7 @@ class HooksController < ActionController::API # rubocop:disable Rails/Applicatio
   private
 
   def ensure_hook_allowed!
-    head :not_found unless Grapevine::Config.allowed_hook?(params[:hook].to_s)
+    head :not_found unless Grapevine::ReceiverConfig.allowed_hook?(params[:hook].to_s)
   end
 
   def payload_too_large
