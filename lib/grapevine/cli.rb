@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
+require "tmpdir"
+
+require_relative "config"
+
 module Grapevine
-  # Agent CLI: `pair` and `start` against a grapevine.toml.
+  # Agent CLI: `pair`, `start` and `status` against a grapevine.toml.
+  # No Rails environment is loaded: the agent is a plain Ruby process.
   #
   # Secret handling: tokens are read from the config file only, are never
   # logged, never printed, and never included in error messages. Exit
@@ -15,13 +20,19 @@ module Grapevine
                hook can attach; prints each public hook URL. Never creates
                accounts or mutates receiver routes.
         start  attach the tunnel and forward webhooks to the configured
-               destinations until stopped.
+               destinations until stopped. Automatically redials with
+               bounded backoff when the tunnel drops.
+        status print one snapshot of the RUNNING agent's tunnel state,
+               uptime and delivery counters via its owner-only local
+               Unix socket. Never talks to the network.
 
       options:
         -c, --config PATH     path to grapevine.toml (default: ./grapevine.toml,
                               or $GRAPEVINE_CONFIG)
             --receiver HOST   receiver host; must match the config's
                               `receiver` when both are given (pair only)
+            --socket PATH     status socket path (default: $GRAPEVINE_STATUS_SOCKET
+                              or the documented default; status only)
         -h, --help            show this help
     TEXT
 
@@ -43,6 +54,7 @@ module Grapevine
       case command
       when "pair" then pair(options)
       when "start" then start(options)
+      when "status" then status(options)
       when "help" then @stdout.write(USAGE)
       end
       0
@@ -50,12 +62,16 @@ module Grapevine
       @stderr.puts "grapevine: #{e.message}"
       @stderr.write(USAGE)
       1
-    rescue Config::InvalidError, Agent::PairError => e
-      # Config/pairing errors are pre-sanitized: they never contain secrets.
+    rescue Config::InvalidError => e
       @stderr.puts "grapevine: #{e.message}"
       1
     rescue StandardError => e
-      @stderr.puts "grapevine: #{e.class}: #{e.message}"
+      if defined?(Grapevine::Agent) && e.is_a?(Grapevine::Agent::PairError)
+        # Pairing errors are pre-sanitized: they never contain secrets.
+        @stderr.puts "grapevine: #{e.message}"
+      else
+        @stderr.puts "grapevine: #{e.class}: #{e.message}"
+      end
       1
     end
 
@@ -63,12 +79,13 @@ module Grapevine
 
     def parse(argv)
       command = nil
-      options = {config: ENV["GRAPEVINE_CONFIG"] || "grapevine.toml", receiver: nil}
+      options = {config: ENV["GRAPEVINE_CONFIG"] || "grapevine.toml", receiver: nil,
+                 socket: ENV["GRAPEVINE_STATUS_SOCKET"]}
 
       until argv.empty?
         arg = argv.shift
         case arg
-        when "pair", "start", "help"
+        when "pair", "start", "status", "help"
           raise UsageError, "unknown extra command `#{argv.first}`" if command && argv
           command = arg
         when "-c", "--config"
@@ -77,6 +94,9 @@ module Grapevine
         when "--receiver"
           raise UsageError, "#{arg} requires a HOST" if argv.empty?
           options[:receiver] = argv.shift
+        when "--socket"
+          raise UsageError, "#{arg} requires a PATH" if argv.empty?
+          options[:socket] = argv.shift
         when "-h", "--help"
           options[:help] = true
           command ||= "help"
@@ -104,6 +124,7 @@ module Grapevine
     end
 
     def build_agent(options)
+      require_relative "agent"
       config = Config.load(options[:config])
       @config = config
       Agent.new(
@@ -131,11 +152,60 @@ module Grapevine
 
     def start(options)
       agent = build_agent(options)
-      %w[TERM INT].each { |sig| Signal.trap(sig) { exit 0 } }
+      @stopping = false
+      %w[TERM INT].each do |sig|
+        Signal.trap(sig) do
+          exit!(130) if @stopping
+          @stopping = true
+          agent.request_stop
+        end
+      end
       @config.hook_names.each do |hook|
         @stdout.puts "listening for webhooks → #{@config.destination_for(hook)} (hooks/#{hook})"
       end
       agent.run
+    end
+
+    # One snapshot from the local owner-only socket. Output distinguishes
+    # "no agent process owns the socket" from "the agent's tunnel is
+    # disconnected" — two different failures with different fixes.
+    def status(options)
+      require_relative "status"
+      path = options[:socket] || Grapevine::Status.socket_path
+      snapshot = Grapevine::Status.query(path)
+      unless snapshot
+        @stdout.puts "no agent running (status socket #{path} is not answering)"
+        return
+      end
+
+      state = snapshot["state"]
+      @stdout.puts "tunnel:      #{state}#{uptime_suffix(snapshot)}"
+      @stdout.puts "delivered:   #{snapshot["delivered"]} webhooks, #{snapshot["failed"]} failures"
+      if (event = snapshot["last_event"])
+        @stdout.puts "last event:  #{format_time(event["at"])} #{event["ok"] ? "delivered" : "FAILED"} from hooks/#{event["hook"]} (#{event["id"]})"
+      end
+      @stdout.puts "last error:  #{snapshot["last_error"]}" if snapshot["last_error"] && state != "connected"
+    end
+
+    def uptime_suffix(snapshot)
+      secs = snapshot["connected_seconds"]
+      return "" unless snapshot["state"] == "connected" && secs
+      " (uptime #{human_duration(secs)})"
+    end
+
+    def format_time(monotonic_seconds)
+      # Snapshot timestamps are monotonic-clock offsets from the agent's
+      # start; render them as offsets, not wall-clock fabrications.
+      "+#{human_duration(monotonic_seconds)} after agent start"
+    end
+
+    def human_duration(seconds)
+      seconds = seconds.to_i
+      h, rem = seconds.divmod(3600)
+      m, s = rem.divmod(60)
+      return "#{s}s" if h.zero? && m.zero?
+      return "#{m}m #{s}s" if h.zero?
+      "#{h}h #{m}m"
     end
   end
 end

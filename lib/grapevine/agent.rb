@@ -1,7 +1,13 @@
 # frozen_string_literal: true
 
 require "json"
+require "logger"
 require "websocket-client-simple"
+require_relative "forwarder"
+require_relative "lifecycle"
+require_relative "protocol"
+require_relative "status"
+
 
 module Grapevine
   # The private agent: dials OUT to the receiver over one authenticated
@@ -16,9 +22,9 @@ module Grapevine
 
     class PairError < StandardError; end
 
-    attr_reader :last_error
+    attr_reader :last_error, :lifecycle
 
-    def initialize(receiver_url:, token:, hooks:, timeout: Grapevine::ReceiverConfig.delivery_timeout, logger: Logger.new($stdout, level: :info))
+    def initialize(receiver_url:, token:, hooks:, timeout: Grapevine::ReceiverConfig.delivery_timeout, logger: Logger.new($stdout, level: :info), lifecycle: nil, status_path: Status.socket_path)
       @receiver_url = URI(receiver_url)
       @token = token
       # hooks: { "name" => destination_url_string } — fixed at startup.
@@ -27,15 +33,38 @@ module Grapevine
       @logger = logger
       @forwarders = hooks.to_h { |name, dest| [name, Forwarder.new(dest, timeout: timeout)] }
       @identifiers = hooks.keys.to_h { |name| [name, {channel: "TunnelChannel", hook: name}.to_json] }
+      @lifecycle = lifecycle || Lifecycle.new
+      @status_path = status_path
+      @stop_requested = false
     end
 
-    # Attach all configured hooks on one connection and keep running
-    # until killed. Returns true when the tunnel ran.
+    # Keep the tunnel attached until stopped: dial, resubscribe every hook,
+    # then monitor. On loss — socket death or heartbeat expiry — the pending
+    # state is cleaned up (never replayed) and the tunnel redials with
+    # bounded backoff. Returns true when the loop ends cleanly.
     def run
-      attach!
-      @logger.info "grapevine agent: tunnel attached (hooks=#{@hooks.keys.join(",")})"
-      sleep # keep the process attached; the socket thread owns the loop
+      start_status_server
+      loop do
+        break if stopped?
+        run_connection
+        next if stopped?
+        sleep_backoff
+      end
       true
+    ensure
+      @lifecycle.stop!
+      stop_status_server
+    end
+
+    # Ordered shutdown from a signal context: sets a flag only; the run
+    # loop owns all socket work. A second signal exits hard.
+    def request_stop
+      @stop_requested = true
+      @lifecycle.stop!
+    end
+
+    def stopped?
+      @stop_requested || @lifecycle.stopped?
     end
 
     # Pair: authenticate and prove every configured hook can attach on
@@ -43,6 +72,7 @@ module Grapevine
     # message that never contains secrets. Pairing never creates
     # accounts and never mutates receiver routes.
     def pair!
+      dial!
       attach!
       @logger.info "grapevine agent: paired successfully"
       close!
@@ -60,14 +90,25 @@ module Grapevine
 
       hook = identifier_hook(frame.identifier)
       case frame.type
+      when "ping"
+        # Framework heartbeat: any frame from the receiver proves the
+        # tunnel is alive; the agent adds no extra heartbeat protocol.
+        @lifecycle.frame_received!
       when "confirm_subscription"
+        @lifecycle.frame_received!
         flags_lock.synchronize { confirmed[hook] = true } if hook
       when "reject_subscription"
+        @lifecycle.frame_received!
         @last_error = "receiver rejected subscription for hook #{hook || "unknown"} " \
                       "(unprovisioned hook, wrong secret, or hook already attached by another agent)"
         flags_lock.synchronize { flags[:dead] = true }
       when "request"
+        @lifecycle.frame_received!
         handle_request(client, frame.payload)
+      else
+        # Cable control frames (welcome, ping-as-payload, etc.) refresh
+        # the heartbeat window only.
+        @lifecycle.frame_received!
       end
     end
 
@@ -110,6 +151,10 @@ module Grapevine
           @ws.send({command: "subscribe", identifier: @identifiers[name]}.to_json)
         end
         wait_until.call(-> { confirmed.size >= @hooks.size }, 10, "hook subscription confirmations")
+
+        # Ready only now: the tunnel counts as connected after every hook's
+        # subscription is confirmed, never on a bare socket open.
+        @lifecycle.connected!
       rescue ConnectionFailed, PairError
         close!
         raise
@@ -123,8 +168,79 @@ module Grapevine
       nil
     end
 
-    # Entry point for frames from the read thread (called with an explicit
-    # agent receiver because of the gem's instance_exec).
+    # Connection-generation runtime. (Frames from the gem's read thread are
+    # dispatched to the explicit agent receiver because of its
+    # instance_exec.)
+
+    # One attach/monitor cycle: dial a new generation, attach, then hold
+    # until the tunnel dies (error/close/heartbeat expiry) or shutdown.
+    def run_connection
+      dial!
+      attach!
+      @logger.info "grapevine agent: tunnel attached (hooks=#{@hooks.keys.join(",")} generation=#{@lifecycle.generation})"
+      monitor_connection
+    rescue ConnectionFailed, PairError => e
+      note_disconnect(e.message)
+    end
+
+    # Main-thread poll: heartbeat expiry on an established connection and
+    # clean shutdown. The gem's read thread owns socket reads.
+    def monitor_connection
+      generation = @lifecycle.generation
+      until stopped?
+        sleep 0.2
+        if @lifecycle.heartbeat_expired?
+          note_disconnect("heartbeat expired (#{Lifecycle::DEFAULTS[:heartbeat_interval].to_i}s without a receiver frame)")
+          close!
+          return
+        end
+        if @lifecycle.state == :disconnected || generation != @lifecycle.generation
+          note_disconnect("connection replaced")
+          close!
+          return
+        end
+      end
+      note_disconnect("shutdown requested")
+      close!
+    end
+
+    def note_disconnect(reason)
+      @last_error = reason
+      @lifecycle.connection_lost!(reason)
+      @logger.warn "grapevine agent: tunnel disconnected (#{reason})"
+    end
+
+    # Bounded, jittered backoff between redials; responsive to shutdown.
+    def sleep_backoff
+      delay = @lifecycle.next_retry_delay
+      return if delay <= 0
+      @logger.info "grapevine agent: redialing in #{delay.round(1)}s"
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + delay
+      while !stopped? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        sleep 0.1
+      end
+    end
+
+    def dial!
+      @lifecycle.dial!
+    rescue Lifecycle::ShutdownError
+      raise StopIteration
+    end
+
+    def start_status_server
+      return if @status_path == "off"
+      @status_server = Status::Server.new(lifecycle: @lifecycle, path: @status_path, logger: @logger).start
+      @logger.info "grapevine agent: status socket #{@status_path}"
+    rescue Status::InUseError => e
+      # Another live agent owns the socket; the tunnel still runs, but the
+      # operator must know status is not observable from this process.
+      @logger.warn "grapevine agent: status unavailable: #{e.message}"
+    end
+
+    def stop_status_server
+      @status_server&.stop
+    end
+
     private
 
     class ConnectionFailed < PairError
@@ -134,6 +250,10 @@ module Grapevine
     end
 
     def handle_request(ws, envelope)
+      # Generation isolation: an acknowledgement may only travel on the
+      # connection generation that received the request. A redial
+      # invalidates it, so a late ack from an old socket is dropped.
+      generation = @lifecycle.generation
       Thread.new do
         hook = envelope["hook"]
         forwarder = @forwarders[hook]
@@ -146,6 +266,8 @@ module Grapevine
 
         result = forwarder.deliver(envelope)
         @logger.debug "ack >> hook=#{hook} id=#{envelope["id"]} ok=#{result.ok}"
+        @lifecycle.record_delivery!(hook, envelope["id"], result.ok, generation: generation)
+        next if generation != @lifecycle.generation
         if result.ok
           response = Protocol.build_response(
             id: envelope["id"], status: result.status,
